@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import PhoneInput from 'react-phone-number-input';
 import 'react-phone-number-input/style.css';
 
@@ -14,12 +14,12 @@ const DB = {
   },
 };
 
-// ─── Gemini AI Helper ─────────────────────────────────────────────────────────
-async function askClaude(prompt) {
+// ─── AI Helper (Gemini) ──────────────────────────────────────────────────────
+async function askAI(prompt, token) {
   try {
     const res = await fetch(API_BASE + "/api/ai/suggestion", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
       body: JSON.stringify({ prompt }),
     });
     const data = await res.json();
@@ -38,9 +38,6 @@ function getCyclePhase(dayOfCycle) {
 function daysBetween(d1, d2) {
   return Math.floor((new Date(d2) - new Date(d1)) / 86400000);
 }
-
-// ─── OTP Simulation ──────────────────────────────────────────────────────────
-function generateOTP() { return Math.floor(100000 + Math.random() * 900000).toString(); }
 
 // ─── STYLES ───────────────────────────────────────────────────────────────────
 const S = {
@@ -77,12 +74,11 @@ function Splash({ onStart }) {
   );
 }
 
-function RegisterScreen({ onDone }) {
+function RegisterScreen({ onDone, onLogin }) {
   const [step, setStep] = useState(1);
   const [form, setForm] = useState({ name: "", dob: "", email: "", mobile: "+91", password: "" });
   const [showPassword, setShowPassword] = useState(false);
   const [otp, setOtp] = useState("");
-  const [sentOtp, setSentOtp] = useState("");
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
 
@@ -183,9 +179,25 @@ function RegisterScreen({ onDone }) {
               {showPassword ? "🙈" : "👁️"}
             </button>
           </div>
+          {form.password && (() => {
+            const pw = form.password;
+            const checks = [pw.length >= 8, /[A-Z]/.test(pw), /[0-9]/.test(pw), /[^A-Za-z0-9]/.test(pw)];
+            const score = checks.filter(Boolean).length;
+            const labels = ["", "Weak", "Fair", "Good", "Strong"];
+            const colors = ["", "#e53e3e", "#dd6b20", "#1D9E75", "#059669"];
+            return (
+              <div style={{ marginTop: 6 }}>
+                <div style={{ display: "flex", gap: 4, marginBottom: 4 }}>
+                  {[1, 2, 3, 4].map(i => <div key={i} style={{ flex: 1, height: 4, borderRadius: 2, background: score >= i ? colors[score] : "#e0d0d8" }} />)}
+                </div>
+                <div style={{ fontSize: 11, color: colors[score], fontWeight: 600 }}>{labels[score]}{score < 3 ? " — use 8+ chars, uppercase, number, symbol" : ""}</div>
+              </div>
+            );
+          })()}
         </div>
         {err && <div style={S.errorBox}>{err}</div>}
         <button style={{ ...S.btn, ...S.btnPrimary, width: "100%", marginTop: 8 }} onClick={handleSendOtp}>Send OTP & Continue →</button>
+        {onLogin && <p style={{ textAlign: "center", color: "#9b6b8a", fontSize: 14, marginTop: 16 }}>Already have an account? <span style={{ color: "#e879a0", fontWeight: 700, cursor: "pointer" }} onClick={onLogin}>Log In</span></p>}
       </div>
     </div>
   );
@@ -343,23 +355,27 @@ function SliderField({ label, min, max, value, onChange, color, leftLabel, right
 }
 
 const SYMPTOMS = ["Cramps", "Bloating", "Headache", "Back pain", "Breast tenderness", "Nausea", "Fatigue", "Acne", "Mood swings", "Food cravings", "Insomnia", "Spotting"];
-const MOODS = [{ v: 1, l: "😭 Terrible" }, { v: 2, l: "😔 Low" }, { v: 3, l: "😐 Okay" }, { v: 4, l: "🙂 Good" }, { v: 5, l: "😄 Great" }];
 
-function LogScreen({ user, token, onSave }) {
+
+function LogScreen({ user, token, onSave, editDate }) {
   const today = new Date().toISOString().split("T")[0];
+  const targetDate = editDate || today;
   const [entry, setEntry] = useState({
-    date: today, flowLevel: 2, painLevel: 3, moodLevel: 3,
+    date: targetDate, flowLevel: 2, painLevel: 3, moodLevel: 3,
     symptoms: [], notes: "", bloodColor: "red", clotting: 1,
     energyLevel: 3, discharge: "none"
   });
   const [saved, setSaved] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [dataLoaded, setDataLoaded] = useState(false);
 
   useEffect(() => {
-    fetch(API_BASE + "/api/log/" + user.id + "/" + today, { headers: { "Authorization": `Bearer ${token}` } })
+    setDataLoaded(false);
+    fetch(API_BASE + "/api/log/" + user.id + "/" + targetDate, { headers: { "Authorization": `Bearer ${token}` } })
       .then(r => r.json())
-      .then(d => { if (d) setEntry({ ...entry, ...d }); });
-  }, []);
+      .then(d => { if (d) setEntry(prev => ({ ...prev, ...d })); setDataLoaded(true); })
+      .catch(() => setDataLoaded(true));
+  }, [user.id, token, targetDate]);
 
   const toggleSymptom = (s) => setEntry(p => ({ ...p, symptoms: p.symptoms.includes(s) ? p.symptoms.filter(x => x !== s) : [...p.symptoms, s] }));
 
@@ -378,9 +394,15 @@ function LogScreen({ user, token, onSave }) {
 
   return (
     <div style={{ maxWidth: 520, margin: "0 auto", padding: "24px 16px 100px" }}>
-      <h2 style={{ ...S.h2, fontSize: 26 }}>📓 Today's Journal</h2>
-      <p style={S.muted}>Log how you're feeling — every detail helps</p>
+      <h2 style={{ ...S.h2, fontSize: 26 }}>{editDate ? "✏️ Edit Entry" : "📓 Today's Journal"}</h2>
+      <p style={S.muted}>{editDate ? `Editing entry for ${new Date(editDate).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}` : "Log how you're feeling — every detail helps"}</p>
 
+      {!dataLoaded ? (
+        <div style={{ ...S.card, marginTop: 20, textAlign: "center", padding: "40px 20px" }}>
+          <div style={{ fontSize: 28, marginBottom: 8 }}>🌸</div>
+          <p style={S.muted}>Loading your entry…</p>
+        </div>
+      ) : (
       <div style={{ ...S.card, marginTop: 20 }}>
         <div style={S.section}>
           <label style={S.label}>Date</label>
@@ -447,6 +469,7 @@ function LogScreen({ user, token, onSave }) {
           </button>
         )}
       </div>
+      )}
     </div>
   );
 }
@@ -480,23 +503,23 @@ function CycleRing({ dayOfCycle, cycleLength = 28, hasData = true }) {
   );
 }
 
-function Dashboard({ user, token }) {
+function calcAge(dob) {
+  return dob ? Math.floor((new Date() - new Date(dob).getTime()) / 3.15576e+10) : 0;
+}
+
+function Dashboard({ user, token, onEditEntry }) {
   const [logs, setLogs] = useState([]);
   const [aiSuggestion, setAiSuggestion] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [cycleStart, setCycleStart] = useState(null);
   const [cycleLength, setCycleLength] = useState(28);
 
-  useEffect(() => {
-    loadData();
-  }, []);
-
   const loadData = async () => {
     const res = await fetch(API_BASE + "/api/logs/" + user.id, { headers: { "Authorization": `Bearer ${token}` } });
-    const valid = await res.json();
+    const data = await res.json();
+    const valid = Array.isArray(data) ? data : [];
     setLogs(valid);
 
-    // Find last period start
     const periods = valid.filter(e => e.flowLevel > 0).map(e => e.date);
     if (periods.length > 0) {
       const last = periods[periods.length - 1];
@@ -510,6 +533,10 @@ function Dashboard({ user, token }) {
     }
   };
 
+  useEffect(() => {
+    loadData();
+  }, [user.id, token]);
+
   const dayOfCycle = cycleStart ? daysBetween(cycleStart, new Date().toISOString().split("T")[0]) + 1 : 1;
   const nextPeriod = cycleStart ? new Date(new Date(cycleStart).getTime() + cycleLength * 86400000).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "—";
   const { phase, color } = cycleStart ? getCyclePhase(dayOfCycle) : { phase: "No logs yet", color: "#cbd5e1" };
@@ -518,14 +545,15 @@ function Dashboard({ user, token }) {
     setAiLoading(true);
     setAiSuggestion("");
     const latest = logs[logs.length - 1];
-    const prompt = `You are a compassionate women's health AI. A ${user.age}-year-old woman is on day ${dayOfCycle} of her menstrual cycle (${phase} phase).
-${latest ? `Her latest journal entry shows: flow level ${latest.flowLevel}/5, pain ${latest.painLevel}/10, mood ${latest.moodLevel}/5, energy ${latest.energyLevel}/5, symptoms: ${latest.symptoms.join(", ") || "none"}, notes: "${latest.notes || "none"}".` : "No recent log."}
+    const userAge = calcAge(user.dob);
+    const prompt = `You are a compassionate women's health AI. A ${userAge}-year-old woman is on day ${dayOfCycle} of her menstrual cycle (${phase} phase).
+${latest ? `Her latest journal entry shows: flow level ${latest.flowLevel}/5, pain ${latest.painLevel}/10, mood ${latest.moodLevel}/5, energy ${latest.energyLevel}/5, symptoms: ${Array.isArray(latest.symptoms) ? latest.symptoms.join(", ") : "none"}, notes: "${latest.notes || "none"}".` : "No recent log."}
 Provide 3 gentle, practical suggestions in these categories:
 1. 🥗 Food & Nutrition: specific foods to eat or avoid right now
 2. 🧘 Relaxation & Therapy: a specific activity (yoga pose, breathing, affirmation)
 3. 💊 Care Tip: a practical self-care tip for this phase
 Keep it warm, non-judgmental, under 180 words total. Use the emojis as headers. Do not use asterisks or markdown.`;
-    const text = await askClaude(prompt);
+    const text = await askAI(prompt, token);
     setAiSuggestion(text);
     setAiLoading(false);
   };
@@ -551,16 +579,16 @@ Keep it warm, non-judgmental, under 180 words total. Use the emojis as headers. 
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12, marginBottom: 20 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginBottom: 20 }}>
         <StatCard label="Total Logs" value={logs.length} color="#e879a0" />
         <StatCard label="Avg Pain" value={avgPain} color="#a855f7" unit="/10" />
         <StatCard label="Avg Mood" value={avgMood} color="#1D9E75" unit="/5" />
       </div>
 
       <div style={{ ...S.card, marginBottom: 20 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
           <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>🤖 AI Wellness Suggestions</h3>
-          <button style={{ ...S.btn, ...S.btnPrimary, padding: "8px 18px", fontSize: 13 }} onClick={getAISuggestion} disabled={aiLoading}>
+          <button style={{ ...S.btn, ...S.btnPrimary, padding: "8px 18px", fontSize: 13, flexShrink: 0 }} onClick={getAISuggestion} disabled={aiLoading}>
             {aiLoading ? "Loading…" : "Refresh ✨"}
           </button>
         </div>
@@ -586,7 +614,7 @@ Keep it warm, non-judgmental, under 180 words total. Use the emojis as headers. 
         {recent.map(e => {
           const flowLabels = ["None", "Spotting", "Light", "Medium", "Heavy", "Very Heavy"];
           return (
-            <div key={e.date} style={{ display: "flex", alignItems: "flex-start", gap: 12, padding: "12px 0", borderBottom: "1px solid #fce7f3" }}>
+            <div key={e.date} onClick={() => onEditEntry && onEditEntry(e.date)} style={{ display: "flex", alignItems: "flex-start", gap: 12, padding: "12px 0", borderBottom: "1px solid #fce7f3", cursor: onEditEntry ? "pointer" : "default", borderRadius: 8, transition: "background 0.15s" }} onMouseEnter={ev => ev.currentTarget.style.background = "rgba(232,121,160,0.05)"} onMouseLeave={ev => ev.currentTarget.style.background = "transparent"}>
               <div style={{ width: 44, height: 44, borderRadius: 12, background: e.flowLevel > 0 ? "linear-gradient(135deg, #e879a0, #a855f7)" : "#f0f0f0", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, flexShrink: 0 }}>
                 {e.flowLevel > 0 ? "🌑" : "📝"}
               </div>
@@ -595,7 +623,7 @@ Keep it warm, non-judgmental, under 180 words total. Use the emojis as headers. 
                 <div style={{ fontSize: 12, color: "#9b6b8a", marginTop: 2 }}>
                   Flow: <b>{flowLabels[e.flowLevel]}</b> · Pain: <b>{e.painLevel}/10</b> · Mood: <b>{e.moodLevel}/5</b>
                 </div>
-                {e.symptoms.length > 0 && <div style={{ fontSize: 11, color: "#a855f7", marginTop: 2 }}>{e.symptoms.slice(0, 3).join(" · ")}{e.symptoms.length > 3 ? " +" + (e.symptoms.length - 3) : ""}</div>}
+                {Array.isArray(e.symptoms) && e.symptoms.length > 0 && <div style={{ fontSize: 11, color: "#a855f7", marginTop: 2 }}>{e.symptoms.slice(0, 3).join(" · ")}{e.symptoms.length > 3 ? " +" + (e.symptoms.length - 3) : ""}</div>}
               </div>
             </div>
           );
@@ -606,17 +634,19 @@ Keep it warm, non-judgmental, under 180 words total. Use the emojis as headers. 
 }
 
 // ─── HISTORY SCREEN ───────────────────────────────────────────────────────────
-function HistoryScreen({ user, token }) {
+function HistoryScreen({ user, token, onEdit }) {
   const [logs, setLogs] = useState([]);
   const [filter, setFilter] = useState("all");
+  const [deleting, setDeleting] = useState(null);
 
   useEffect(() => {
     async function load() {
       const res = await fetch(API_BASE + "/api/logs/" + user.id, { headers: { "Authorization": `Bearer ${token}` } });
-    const valid = await res.json();
-    setLogs(valid);    }
+      const data = await res.json();
+      setLogs(Array.isArray(data) ? data : []);
+    }
     load();
-  }, []);
+  }, [user.id, token]);
 
   const filtered = logs.filter(e => {
     if (filter === "period") return e.flowLevel > 0;
@@ -631,7 +661,7 @@ function HistoryScreen({ user, token }) {
   return (
     <div style={{ maxWidth: 520, margin: "0 auto", padding: "24px 16px 100px" }}>
       <h2 style={{ ...S.h2, fontSize: 26 }}>📚 Cycle History</h2>
-      <p style={{ ...S.muted, marginBottom: 20 }}>{logs.length} entries tracked</p>
+      <p style={{ ...S.muted, marginBottom: 20 }}>{logs.length} {logs.length === 1 ? "entry" : "entries"} tracked</p>
 
       <div style={{ display: "flex", gap: 8, marginBottom: 20, flexWrap: "wrap" }}>
         {[["all", "All Entries"], ["period", "Period Days"], ["pain", "High Pain"], ["mood", "Low Mood"]].map(([v, l]) => (
@@ -652,7 +682,7 @@ function HistoryScreen({ user, token }) {
             )}
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: e.symptoms.length ? 10 : 0 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 }}>
             <div style={{ textAlign: "center" }}>
               <div style={{ fontSize: 11, color: "#9b6b8a", textTransform: "uppercase", fontWeight: 600 }}>Pain</div>
               <div style={{ fontSize: 20, fontWeight: 700, color: e.painLevel >= 7 ? "#e53e3e" : e.painLevel >= 4 ? "#dd6b20" : "#1D9E75" }}>{e.painLevel}</div>
@@ -667,13 +697,34 @@ function HistoryScreen({ user, token }) {
             </div>
           </div>
 
-          {e.symptoms.length > 0 && (
+          {(e.bloodColor || e.clotting > 0 || (e.discharge && e.discharge !== "none")) && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+              {e.flowLevel > 0 && e.bloodColor && <span style={{ ...S.tag, background: "#fff5f5", color: "#9b2c2c", fontSize: 11 }}>🩸 {e.bloodColor === "red" ? "Bright Red" : e.bloodColor === "dark" ? "Dark/Brown" : e.bloodColor === "pink" ? "Pink" : e.bloodColor === "orange" ? "Orange" : e.bloodColor === "black" ? "Black" : e.bloodColor}</span>}
+              {e.flowLevel > 0 && e.clotting > 0 && <span style={{ ...S.tag, background: "#fffbeb", color: "#92400e", fontSize: 11 }}>Clotting: {e.clotting}/3</span>}
+              {e.discharge && e.discharge !== "none" && <span style={{ ...S.tag, background: "#f0f0ff", color: "#5b21b6", fontSize: 11 }}>Discharge: {e.discharge === "white" ? "White/Creamy" : e.discharge === "stretchy" ? "Stretchy" : e.discharge === "clear" ? "Clear" : e.discharge === "yellow" ? "Yellow" : e.discharge === "unusual" ? "Unusual" : e.discharge}</span>}
+            </div>
+          )}
+
+          {Array.isArray(e.symptoms) && e.symptoms.length > 0 && (
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
               {e.symptoms.map(s => <span key={s} style={{ ...S.tag, background: "#f3e8ff", color: "#7c3aed", fontSize: 11 }}>{s}</span>)}
             </div>
           )}
 
           {e.notes && <div style={{ fontSize: 13, color: "#9b6b8a", fontStyle: "italic", borderTop: "1px solid #fce7f3", paddingTop: 8, marginTop: 4 }}>"{e.notes}"</div>}
+
+          <div style={{ display: "flex", gap: 8, marginTop: 10, borderTop: "1px solid #fce7f3", paddingTop: 10 }}>
+            <button onClick={() => onEdit && onEdit(e.date)} style={{ ...S.btn, ...S.btnOutline, padding: "6px 14px", fontSize: 12, flex: 1 }}>✏️ Edit</button>
+            <button onClick={async () => {
+              if (!window.confirm("Delete this entry? This cannot be undone.")) return;
+              setDeleting(e.date);
+              await fetch(API_BASE + "/api/logs/" + user.id + "/" + e.date, { method: "DELETE", headers: { "Authorization": `Bearer ${token}` } });
+              setLogs(prev => prev.filter(l => l.date !== e.date));
+              setDeleting(null);
+            }} disabled={deleting === e.date} style={{ ...S.btn, padding: "6px 14px", fontSize: 12, background: "#fff5f5", color: "#c0002a", border: "1px solid #ffb3c6", cursor: "pointer" }}>
+              {deleting === e.date ? "Deleting…" : "🗑️ Delete"}
+            </button>
+          </div>
         </div>
       ))}
     </div>
@@ -686,16 +737,16 @@ function ProfileScreen({ user, token, onLogout }) {
   const [loading, setLoading] = useState(false);
   const [logs, setLogs] = useState([]);
 
-  // Dynamically calculate age from dob
-  const userAge = user.dob ? Math.floor((new Date() - new Date(user.dob).getTime()) / 3.15576e+10) : user.age || 0;
+  const userAge = calcAge(user.dob);
 
   useEffect(() => {
     async function load() {
       const res = await fetch(API_BASE + "/api/logs/" + user.id, { headers: { "Authorization": `Bearer ${token}` } });
-    const entries = await res.json();
-    setLogs(entries);    }
+      const data = await res.json();
+      setLogs(Array.isArray(data) ? data : []);
+    }
     load();
-  }, []);
+  }, [user.id, token]);
 
   const getInsight = async () => {
     setLoading(true);
@@ -706,15 +757,15 @@ function ProfileScreen({ user, token, onLogout }) {
     logs.forEach(l => l.symptoms.forEach(s => { commonSymptoms[s] = (commonSymptoms[s] || 0) + 1; }));
     const topSymptoms = Object.entries(commonSymptoms).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([s]) => s).join(", ");
 
-    const prompt = `You are a compassionate women's health coach. Give a warm, personalized health insight summary for a ${userAge}-year-old woman who has been tracking for ${logs.length} days. Stats: ${totalPeriodDays} period days logged, average pain score ${avgPain}/10, most common symptoms: ${topSymptoms || "none yet"}. 
+    const prompt = `You are a compassionate women's health coach. Give a warm, personalized health insight summary for a ${userAge}-year-old woman who has been tracking for ${logs.length} days. Stats: ${totalPeriodDays} period days logged, average pain score ${avgPain}/10, most common symptoms: ${topSymptoms || "none yet"}.
 
 Write 2-3 short paragraphs covering:
 1. A positive observation about their tracking habits
-2. One gentle health insight based on their patterns  
+2. One gentle health insight based on their patterns
 3. One encouragement or reminder for their age group (teens need different guidance than 30s or 40s+)
 
 Keep it under 150 words. Warm, non-judgmental tone. No asterisks or markdown formatting.`;
-    const text = await askClaude(prompt);
+    const text = await askAI(prompt, token);
     setInsight(text);
     setLoading(false);
   };
@@ -754,7 +805,7 @@ Keep it under 150 words. Warm, non-judgmental tone. No asterisks or markdown for
       <div style={S.card}>
         <h3 style={{ margin: "0 0 16px", fontSize: 17, fontWeight: 700 }}>⚙️ Account</h3>
         <div style={{ fontSize: 14, color: "#9b6b8a", marginBottom: 4 }}>Gender: Female · Age: {userAge}</div>
-        <div style={{ fontSize: 14, color: "#9b6b8a", marginBottom: 16 }}>Member since: {new Date(user.createdAt).toLocaleDateString("en-IN")}</div>
+        <div style={{ fontSize: 14, color: "#9b6b8a", marginBottom: 16 }}>Member since: {new Date(user.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}</div>
         <button style={{ ...S.btn, background: "#fff0f3", color: "#c0002a", border: "1.5px solid #ffb3c6", width: "100%" }} onClick={onLogout}>
           Sign Out
         </button>
@@ -791,7 +842,7 @@ function RemindersScreen({ user, token }) {
           });
         }
       });
-  }, []);
+  }, [user.id, token]);
 
   const toggle = (id) => {
     const updated = reminders.map(r => r.id === id ? { ...r, active: !r.active } : r);
@@ -805,12 +856,13 @@ function RemindersScreen({ user, token }) {
   const getAIReminders = async () => {
     setAiLoading(true);
     setAiReminders("");
-    const prompt = `You are a women's health assistant. A ${user.age}-year-old woman wants personalized cycle-based reminders. 
-Generate 4 specific, actionable daily/weekly reminders she should set for self-care throughout her cycle. 
+    const userAge = calcAge(user.dob);
+    const prompt = `You are a women's health assistant. A ${userAge}-year-old woman wants personalized cycle-based reminders.
+Generate 4 specific, actionable daily/weekly reminders she should set for self-care throughout her cycle.
 Format each as: [Emoji] Title — When to set it — Why it matters (one sentence)
 Cover: nutrition, exercise, emotional check-in, and one phase-specific tip.
 Keep it practical, warm, under 180 words. No markdown asterisks.`;
-    const text = await askClaude(prompt);
+    const text = await askAI(prompt, token);
     setAiReminders(text);
     setAiLoading(false);
   };
@@ -828,9 +880,9 @@ Keep it practical, warm, under 180 words. No markdown asterisks.`;
               <div style={{ fontWeight: 600, fontSize: 14 }}>{r.label}</div>
               <div style={{ fontSize: 12, color: "#9b6b8a" }}>{r.time}</div>
             </div>
-            <div onClick={() => toggle(r.id)} style={{ width: 44, height: 24, borderRadius: 50, background: r.active ? "linear-gradient(135deg, #e879a0, #a855f7)" : "#e0d0d8", cursor: "pointer", position: "relative", transition: "background 0.2s" }}>
+            <button role="switch" aria-checked={r.active} aria-label={r.label} onClick={() => toggle(r.id)} style={{ width: 44, height: 24, borderRadius: 50, background: r.active ? "linear-gradient(135deg, #e879a0, #a855f7)" : "#e0d0d8", cursor: "pointer", position: "relative", transition: "background 0.2s", border: "none", padding: 0 }}>
               <div style={{ width: 18, height: 18, borderRadius: "50%", background: "#fff", position: "absolute", top: 3, left: r.active ? 22 : 3, transition: "left 0.2s", boxShadow: "0 1px 4px rgba(0,0,0,0.15)" }} />
-            </div>
+            </button>
           </div>
         ))}
       </div>
@@ -861,11 +913,11 @@ const NAV_ITEMS = [
 
 function NavBar({ active, onNav }) {
   return (
-    <div style={{ position: "fixed", bottom: 0, left: 0, right: 0, maxWidth: 520, margin: "0 auto", background: "rgba(255,245,247,0.97)", backdropFilter: "blur(16px)", borderTop: "1px solid rgba(216,90,142,0.15)", display: "flex", justifyContent: "space-around", padding: "8px 0 env(safe-area-inset-bottom, 8px)", zIndex: 200 }}>
+    <div style={{ position: "fixed", bottom: 0, left: 0, right: 0, background: "rgba(255,245,247,0.97)", backdropFilter: "blur(16px)", borderTop: "1px solid rgba(216,90,142,0.15)", display: "flex", justifyContent: "space-around", padding: "8px 0 env(safe-area-inset-bottom, 8px)", zIndex: 200 }}>
       {NAV_ITEMS.map(n => (
-        <button key={n.key} onClick={() => onNav(n.key)} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2, background: "transparent", border: "none", cursor: "pointer", padding: "4px 12px" }}>
+        <button key={n.key} onClick={() => onNav(n.key)} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2, background: "transparent", border: "none", cursor: "pointer", padding: "4px 4px", flex: 1, minWidth: 0 }}>
           <span style={{ fontSize: active === n.key ? 24 : 20, transition: "font-size 0.15s", filter: active === n.key ? "none" : "grayscale(0.5) opacity(0.6)" }}>{n.icon}</span>
-          <span style={{ fontSize: 10, fontWeight: active === n.key ? 700 : 500, color: active === n.key ? "#e879a0" : "#9b6b8a", letterSpacing: 0.3, fontFamily: "inherit" }}>{n.label}</span>
+          <span style={{ fontSize: 10, fontWeight: active === n.key ? 700 : 500, color: active === n.key ? "#e879a0" : "#9b6b8a", letterSpacing: 0.3, fontFamily: "inherit", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{n.label}</span>
         </button>
       ))}
     </div>
@@ -878,6 +930,7 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(null);
   const [tab, setTab] = useState("dashboard");
+  const [editDate, setEditDate] = useState(null);
 
   useEffect(() => {
     Promise.all([DB.get("current_user"), DB.get("token")]).then(([u, t]) => {
@@ -890,18 +943,17 @@ export default function App() {
 
   return (
     <div style={S.app}>
-      <link href="https://fonts.googleapis.com/css2?family=Lora:wght@400;600;700&display=swap" rel="stylesheet" />
       {screen === "splash" && <Splash onStart={s => setScreen(s)} />}
-      {screen === "register" && <RegisterScreen onDone={handleLogin} />}
+      {screen === "register" && <RegisterScreen onDone={handleLogin} onLogin={() => setScreen("login")} />}
       {screen === "login" && <LoginScreen onDone={handleLogin} onRegister={() => setScreen("register")} />}
       {screen === "app" && user && token && (
         <>
-          {tab === "dashboard" && <Dashboard user={user} token={token} />}
-          {tab === "log" && <LogScreen user={user} token={token} onSave={() => setTab("dashboard")} />}
-          {tab === "history" && <HistoryScreen user={user} token={token} />}
+          {tab === "dashboard" && <Dashboard user={user} token={token} onEditEntry={(date) => { setEditDate(date); setTab("log"); }} />}
+          {tab === "log" && <LogScreen user={user} token={token} editDate={editDate} onSave={() => { setEditDate(null); setTab("dashboard"); }} />}
+          {tab === "history" && <HistoryScreen user={user} token={token} onEdit={(date) => { setEditDate(date); setTab("log"); }} />}
           {tab === "reminders" && <RemindersScreen user={user} token={token} />}
           {tab === "profile" && <ProfileScreen user={user} token={token} onLogout={handleLogout} />}
-          <NavBar active={tab} onNav={setTab} />
+          <NavBar active={tab} onNav={(t) => { if (t === "log") setEditDate(null); setTab(t); }} />
         </>
       )}
     </div>
